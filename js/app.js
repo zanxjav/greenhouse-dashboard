@@ -1752,21 +1752,40 @@ let lastHistoryAutoSave = 0;
 let lastRecordedTemp = null;
 let lastRecordedHum = null;
 
-function recordRealtimeReadingToHistory(data) {
-    if (!data) return;
+function recordRealtimeReadingToHistory() {
     const now = Date.now();
     const tempNum = Number(greenhouse.temperature.toFixed(1));
     const humNum = Number(greenhouse.humidity.toFixed(0));
 
     if (tempNum === 0 && humNum === 0) return;
 
+    // AMBIL STATUS KONSISTEN LANGSUNG DARI POSISI SWITCH & KARTU DI ATAS
+    const blowerState = blowerSwitch ? blowerSwitch.checked : Boolean(greenhouse.blower);
+    const heaterState = heaterSwitch ? heaterSwitch.checked : Boolean(greenhouse.heater);
+
+    // Pastikan state greenhouse dan kartu atas selalu sinkron 100%
+    greenhouse.blower = blowerState;
+    greenhouse.heater = heaterState;
+    if (blowerStatus) {
+        blowerStatus.textContent = blowerState ? "ON" : "OFF";
+    }
+    if (fanIcon) {
+        fanIcon.style.color = blowerState ? "#22c55e" : "#94a3b8";
+    }
+    if (heaterStatus) {
+        heaterStatus.textContent = heaterState ? "ON" : "OFF";
+    }
+    if (heaterIcon) {
+        heaterIcon.style.color = heaterState ? "#f97316" : "#94a3b8";
+    }
+
     const reading = {
         timestamp: now,
         temperature: tempNum,
         humidity: humNum,
-        blower: Boolean(greenhouse.blower),
-        heater: Boolean(greenhouse.heater),
-        relay: Boolean(greenhouse.heater)
+        blower: blowerState,
+        heater: heaterState,
+        relay: heaterState
     };
 
     // Simpan di memori historyData agar tabel dan Excel selalu memuat data terbaru
@@ -1777,7 +1796,9 @@ function recordRealtimeReadingToHistory(data) {
     const statusText = document.getElementById("monitoringStatusText");
     if (statusText) {
         const total = Object.keys(historyData).length;
-        statusText.innerHTML = `🟢 <strong>Realtime Monitor:</strong> ${total} data terpantau (${tempNum} °C, ${humNum}%) &bull; Siap diexport ke Excel`;
+        const bText = blowerState ? "ON" : "OFF";
+        const hText = heaterState ? "ON" : "OFF";
+        statusText.innerHTML = `🟢 <strong>Realtime Monitor:</strong> ${total} data terpantau (${tempNum} °C | ${humNum}% | Blower: ${bText} | Heater: ${hText})`;
     }
 
     // Auto-update ke Firebase /greenhouse/history setiap ada perubahan atau setiap 10 detik
@@ -1798,10 +1819,7 @@ function recordRealtimeReadingToHistory(data) {
 // Interval sampling realtime tiap 5 detik saat monitoring aktif
 setInterval(() => {
     if (greenhouse.temperature > 0 || greenhouse.humidity > 0) {
-        recordRealtimeReadingToHistory({
-            temperature: greenhouse.temperature,
-            humidity: greenhouse.humidity
-        });
+        recordRealtimeReadingToHistory();
     }
 }, 5000);
 
@@ -1860,30 +1878,33 @@ function startDatabaseListener() {
                     );
 
 
-                // Logika Inverted (Active LOW hardware):
-                // Firebase false/0 = ON (aktif)
-                // Firebase true/1 = OFF (mati)
-                greenhouse.blower =
-                    isHardwareActive(
-                        data.blower
-                    );
-
-
+                // Nilai boolean: true = ON, false = OFF
+                const fbBlower = Boolean(data.blower);
                 const rawRelay =
                     data.relay !== undefined
                         ? data.relay
                         : data.heater;
+                const fbHeater = Boolean(rawRelay);
 
-                greenhouse.heater =
-                    isHardwareActive(
-                        rawRelay
-                    );
+                // Jika user sudah berinteraksi dengan switch di web, prioritaskan switch di web
+                if (blowerSwitch && !blowerSwitch.disabled) {
+                    greenhouse.blower = blowerSwitch.checked;
+                } else {
+                    greenhouse.blower = fbBlower;
+                    if (blowerSwitch) blowerSwitch.checked = fbBlower;
+                }
 
+                if (heaterSwitch && !heaterSwitch.disabled) {
+                    greenhouse.heater = heaterSwitch.checked;
+                } else {
+                    greenhouse.heater = fbHeater;
+                    if (heaterSwitch) heaterSwitch.checked = fbHeater;
+                }
 
                 updateDashboard();
 
                 // Catat pembacaan realtime yang dimonitor ke dataset & sync ke Firebase history
-                recordRealtimeReadingToHistory(data);
+                recordRealtimeReadingToHistory();
 
             } catch (error) {
 
@@ -1954,18 +1975,22 @@ function startDatabaseListener() {
 
                     if (controlData.relay !== undefined || controlData.heater !== undefined) {
                         const rawRelay = controlData.relay !== undefined ? controlData.relay : controlData.heater;
-                        const isRelayOn = isHardwareActive(rawRelay);
+                        const isRelayOn = Boolean(rawRelay);
                         if (heaterSwitch && !heaterSwitch.disabled) {
                             heaterSwitch.checked = isRelayOn;
+                            greenhouse.heater = isRelayOn;
                         }
                     }
 
                     if (controlData.blower !== undefined) {
-                        const isBlowerOn = isHardwareActive(controlData.blower);
+                        const isBlowerOn = Boolean(controlData.blower);
                         if (blowerSwitch && !blowerSwitch.disabled) {
                             blowerSwitch.checked = isBlowerOn;
+                            greenhouse.blower = isBlowerOn;
                         }
                     }
+
+                    updateDashboard();
 
                 } catch (err) {
                     console.error("Control listener error:", err);
@@ -2042,11 +2067,9 @@ heaterSwitch?.addEventListener(
     "change",
     async () => {
 
-        // Logika Inverted: switch ON (checked) kirim false (Active-LOW ON)
-        // switch OFF (unchecked) kirim true (Active-LOW OFF)
-        const firebaseValue =
-            toHardwareCommand(heaterSwitch.checked);
-
+        const isChecked = heaterSwitch.checked; // true = ON, false = OFF
+        greenhouse.heater = isChecked;
+        updateDashboard();
 
         const relayRef =
             ref(
@@ -2054,20 +2077,24 @@ heaterSwitch?.addEventListener(
                 "greenhouse/control/relay"
             );
 
+        const currentRelayRef =
+            ref(
+                database,
+                "greenhouse/current/relay"
+            );
 
         heaterSwitch.disabled =
             true;
 
-
         try {
 
-            await dbSet(
-                relayRef,
-                firebaseValue
-            );
+            await Promise.all([
+                dbSet(relayRef, isChecked),
+                dbSet(currentRelayRef, isChecked)
+            ]);
 
             const stateStr =
-                heaterSwitch.checked
+                isChecked
                     ? "ON"
                     : "OFF";
 
@@ -2075,11 +2102,12 @@ heaterSwitch?.addEventListener(
                 `Heater diubah menjadi ${stateStr}`
             );
 
-
             console.log(
-                "Heater command (Active-LOW):",
-                firebaseValue
+                "Heater command:",
+                isChecked
             );
+
+            recordRealtimeReadingToHistory();
 
         } catch (error) {
 
@@ -2088,11 +2116,9 @@ heaterSwitch?.addEventListener(
                 error
             );
 
-
             addLog(
                 "Gagal mengubah status heater"
             );
-
 
             heaterSwitch.checked =
                 greenhouse.heater;
@@ -2116,11 +2142,9 @@ blowerSwitch?.addEventListener(
     "change",
     async () => {
 
-        // Logika Inverted: switch ON (checked) kirim false (Active-LOW ON)
-        // switch OFF (unchecked) kirim true (Active-LOW OFF)
-        const firebaseValue =
-            toHardwareCommand(blowerSwitch.checked);
-
+        const isChecked = blowerSwitch.checked; // true = ON, false = OFF
+        greenhouse.blower = isChecked;
+        updateDashboard();
 
         const blowerRef =
             ref(
@@ -2128,20 +2152,24 @@ blowerSwitch?.addEventListener(
                 "greenhouse/control/blower"
             );
 
+        const currentBlowerRef =
+            ref(
+                database,
+                "greenhouse/current/blower"
+            );
 
         blowerSwitch.disabled =
             true;
 
-
         try {
 
-            await dbSet(
-                blowerRef,
-                firebaseValue
-            );
+            await Promise.all([
+                dbSet(blowerRef, isChecked),
+                dbSet(currentBlowerRef, isChecked)
+            ]);
 
             const stateStr =
-                blowerSwitch.checked
+                isChecked
                     ? "ON"
                     : "OFF";
 
@@ -2149,11 +2177,12 @@ blowerSwitch?.addEventListener(
                 `Blower diubah menjadi ${stateStr}`
             );
 
-
             console.log(
-                "Blower command (Active-LOW):",
-                firebaseValue
+                "Blower command:",
+                isChecked
             );
+
+            recordRealtimeReadingToHistory();
 
         } catch (error) {
 
@@ -2162,11 +2191,9 @@ blowerSwitch?.addEventListener(
                 error
             );
 
-
             addLog(
                 "Gagal mengubah status blower"
             );
-
 
             blowerSwitch.checked =
                 greenhouse.blower;
