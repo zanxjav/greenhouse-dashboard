@@ -422,7 +422,7 @@ function renderHistory(data) {
 
             <tr>
 
-                <td colspan="5">
+                <td colspan="6">
 
                     <div class="history-empty">
 
@@ -1163,9 +1163,12 @@ function startHistoryListener() {
                 const data =
                     snapshot.val();
 
+                if (data && typeof data === "object") {
+                    historyData = Object.assign({}, data, historyData);
+                }
 
                 renderHistory(
-                    data
+                    historyData
                 );
 
 
@@ -1746,25 +1749,43 @@ function toHardwareCommand(userWantsOn) {
 }
 
 let lastHistoryAutoSave = 0;
+let lastRecordedTemp = null;
+let lastRecordedHum = null;
+
 function recordRealtimeReadingToHistory(data) {
     if (!data) return;
     const now = Date.now();
+    const tempNum = Number(greenhouse.temperature.toFixed(1));
+    const humNum = Number(greenhouse.humidity.toFixed(0));
+
+    if (tempNum === 0 && humNum === 0) return;
+
     const reading = {
         timestamp: now,
-        temperature: greenhouse.temperature,
-        humidity: greenhouse.humidity,
-        blower: greenhouse.blower,
-        heater: greenhouse.heater,
-        relay: greenhouse.heater
+        temperature: tempNum,
+        humidity: humNum,
+        blower: Boolean(greenhouse.blower),
+        heater: Boolean(greenhouse.heater),
+        relay: Boolean(greenhouse.heater)
     };
 
     // Simpan di memori historyData agar tabel dan Excel selalu memuat data terbaru
     historyData[now] = reading;
     renderHistory(historyData);
 
-    // Auto-update ke Firebase /greenhouse/history setiap 15 detik
-    if (now - lastHistoryAutoSave >= 15000) {
+    // Update status teks pemantauan realtime
+    const statusText = document.getElementById("monitoringStatusText");
+    if (statusText) {
+        const total = Object.keys(historyData).length;
+        statusText.innerHTML = `🟢 <strong>Realtime Monitor:</strong> ${total} data terpantau (${tempNum} °C, ${humNum}%) &bull; Siap diexport ke Excel`;
+    }
+
+    // Auto-update ke Firebase /greenhouse/history setiap ada perubahan atau setiap 10 detik
+    const hasChanged = (tempNum !== lastRecordedTemp || humNum !== lastRecordedHum);
+    if (hasChanged || (now - lastHistoryAutoSave >= 10000)) {
         lastHistoryAutoSave = now;
+        lastRecordedTemp = tempNum;
+        lastRecordedHum = humNum;
         try {
             const histRef = ref(database, `greenhouse/history/${now}`);
             dbSet(histRef, reading).catch((e) => console.warn("Auto save history error:", e));
@@ -1773,6 +1794,16 @@ function recordRealtimeReadingToHistory(data) {
         }
     }
 }
+
+// Interval sampling realtime tiap 5 detik saat monitoring aktif
+setInterval(() => {
+    if (greenhouse.temperature > 0 || greenhouse.humidity > 0) {
+        recordRealtimeReadingToHistory({
+            temperature: greenhouse.temperature,
+            humidity: greenhouse.humidity
+        });
+    }
+}, 5000);
 
 
 // =========================================================
