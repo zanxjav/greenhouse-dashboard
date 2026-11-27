@@ -783,6 +783,55 @@ input:checked + .slider::before {
     background: #64748b;
 }
 
+.history-heater-on {
+    display: inline-flex;
+
+    align-items: center;
+
+    gap: 6px;
+
+    color: #fb923c;
+
+    font-weight: 600;
+}
+
+.history-heater-on::before {
+    content: "";
+
+    width: 7px;
+    height: 7px;
+
+    border-radius: 50%;
+
+    background: #f97316;
+
+    box-shadow:
+        0 0 7px rgba(249, 115, 22, 0.7);
+}
+
+.history-heater-off {
+    display: inline-flex;
+
+    align-items: center;
+
+    gap: 6px;
+
+    color: #94a3b8;
+
+    font-weight: 600;
+}
+
+.history-heater-off::before {
+    content: "";
+
+    width: 7px;
+    height: 7px;
+
+    border-radius: 50%;
+
+    background: #64748b;
+}
+
 
 /* =========================================================
    EMPTY HISTORY

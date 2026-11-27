@@ -518,11 +518,23 @@ function renderHistory(data) {
                     item.blower
                 );
 
+            const heater =
+                Boolean(
+                    item.heater !== undefined
+                        ? item.heater
+                        : item.relay
+                );
+
 
             const blowerClass =
                 blower
                     ? "history-blower-on"
                     : "history-blower-off";
+
+            const heaterClass =
+                heater
+                    ? "history-heater-on"
+                    : "history-heater-off";
 
 
             row.innerHTML = `
@@ -549,6 +561,16 @@ function renderHistory(data) {
                         class="${blowerClass}"
                     >
                         ${blower ? "ON" : "OFF"}
+                    </span>
+
+                </td>
+
+                <td>
+
+                    <span
+                        class="${heaterClass}"
+                    >
+                        ${heater ? "ON" : "OFF"}
                     </span>
 
                 </td>
@@ -602,13 +624,31 @@ function downloadHistoryExcel() {
 
 
         // -------------------------------------------------
-        // AMBIL HISTORY
+        // AMBIL HISTORY / DATA REALTIME MONITOR
         // -------------------------------------------------
 
-        const entries =
+        let entries =
             Object.entries(
                 historyData || {}
             );
+
+
+        // Jika belum ada data dari Firebase history, buat baris dari data realtime saat ini
+        if (entries.length === 0 && (greenhouse.temperature > 0 || greenhouse.humidity > 0)) {
+
+            const now = Date.now();
+
+            historyData[now] = {
+                timestamp: now,
+                temperature: greenhouse.temperature,
+                humidity: greenhouse.humidity,
+                blower: greenhouse.blower,
+                heater: greenhouse.heater
+            };
+
+            entries = Object.entries(historyData);
+
+        }
 
 
         if (entries.length === 0) {
@@ -618,7 +658,7 @@ function downloadHistoryExcel() {
             );
 
             alert(
-                "Belum ada data history yang dapat didownload."
+                "Belum ada data monitoring yang dapat didownload."
             );
 
             return;
@@ -658,15 +698,19 @@ function downloadHistoryExcel() {
         const excelData = [
 
             [
+                "No",
                 "Tanggal",
                 "Jam",
                 "Temperature (°C)",
                 "Humidity (%)",
-                "Blower"
+                "Blower",
+                "Heater"
             ]
 
         ];
 
+
+        let rowNumber = 1;
 
         entries.forEach(
             ([key, item]) => {
@@ -704,8 +748,17 @@ function downloadHistoryExcel() {
                         item.blower
                     );
 
+                const heater =
+                    Boolean(
+                        item.heater !== undefined
+                            ? item.heater
+                            : item.relay
+                    );
+
 
                 excelData.push([
+
+                    rowNumber++,
 
                     formatted.date,
 
@@ -716,6 +769,10 @@ function downloadHistoryExcel() {
                     humidity,
 
                     blower
+                        ? "ON"
+                        : "OFF",
+
+                    heater
                         ? "ON"
                         : "OFF"
 
@@ -737,11 +794,13 @@ function downloadHistoryExcel() {
 
         worksheet["!cols"] = [
 
+            { wch: 8 },
             { wch: 16 },
             { wch: 14 },
-            { wch: 22 },
+            { wch: 20 },
             { wch: 18 },
-            { wch: 12 }
+            { wch: 14 },
+            { wch: 14 }
 
         ];
 
@@ -1672,6 +1731,51 @@ function updateDashboard() {
 
 
 // =========================================================
+// ACTIVE-LOW HARDWARE LOGIC HELPERS
+// (ESP32 Relay is Active-LOW: false/0 = Relay ON, true/1 = Relay OFF)
+// =========================================================
+function isHardwareActive(val) {
+    if (val === false || val === "false" || val === 0 || val === "0") {
+        return true; // ON
+    }
+    return false; // OFF
+}
+
+function toHardwareCommand(userWantsOn) {
+    return !userWantsOn; // ON (true) -> sends false; OFF (false) -> sends true
+}
+
+let lastHistoryAutoSave = 0;
+function recordRealtimeReadingToHistory(data) {
+    if (!data) return;
+    const now = Date.now();
+    const reading = {
+        timestamp: now,
+        temperature: greenhouse.temperature,
+        humidity: greenhouse.humidity,
+        blower: greenhouse.blower,
+        heater: greenhouse.heater,
+        relay: greenhouse.heater
+    };
+
+    // Simpan di memori historyData agar tabel dan Excel selalu memuat data terbaru
+    historyData[now] = reading;
+    renderHistory(historyData);
+
+    // Auto-update ke Firebase /greenhouse/history setiap 15 detik
+    if (now - lastHistoryAutoSave >= 15000) {
+        lastHistoryAutoSave = now;
+        try {
+            const histRef = ref(database, `greenhouse/history/${now}`);
+            dbSet(histRef, reading).catch((e) => console.warn("Auto save history error:", e));
+        } catch (err) {
+            console.warn("Auto save history exception:", err);
+        }
+    }
+}
+
+
+// =========================================================
 // 16. START CURRENT DATA LISTENER
 // =========================================================
 
@@ -1725,21 +1829,30 @@ function startDatabaseListener() {
                     );
 
 
+                // Logika Inverted (Active LOW hardware):
+                // Firebase false/0 = ON (aktif)
+                // Firebase true/1 = OFF (mati)
                 greenhouse.blower =
-                    Boolean(
+                    isHardwareActive(
                         data.blower
                     );
 
 
+                const rawRelay =
+                    data.relay !== undefined
+                        ? data.relay
+                        : data.heater;
+
                 greenhouse.heater =
-                    Boolean(
-                        data.relay !== undefined
-                            ? data.relay
-                            : data.heater
+                    isHardwareActive(
+                        rawRelay
                     );
 
 
                 updateDashboard();
+
+                // Catat pembacaan realtime yang dimonitor ke dataset & sync ke Firebase history
+                recordRealtimeReadingToHistory(data);
 
             } catch (error) {
 
@@ -1809,16 +1922,17 @@ function startDatabaseListener() {
                     }
 
                     if (controlData.relay !== undefined || controlData.heater !== undefined) {
-                        const hVal = Boolean(controlData.relay !== undefined ? controlData.relay : controlData.heater);
+                        const rawRelay = controlData.relay !== undefined ? controlData.relay : controlData.heater;
+                        const isRelayOn = isHardwareActive(rawRelay);
                         if (heaterSwitch && !heaterSwitch.disabled) {
-                            heaterSwitch.checked = hVal;
+                            heaterSwitch.checked = isRelayOn;
                         }
                     }
 
                     if (controlData.blower !== undefined) {
-                        const bVal = Boolean(controlData.blower);
+                        const isBlowerOn = isHardwareActive(controlData.blower);
                         if (blowerSwitch && !blowerSwitch.disabled) {
-                            blowerSwitch.checked = bVal;
+                            blowerSwitch.checked = isBlowerOn;
                         }
                     }
 
@@ -1897,8 +2011,10 @@ heaterSwitch?.addEventListener(
     "change",
     async () => {
 
-        const newValue =
-            heaterSwitch.checked;
+        // Logika Inverted: switch ON (checked) kirim false (Active-LOW ON)
+        // switch OFF (unchecked) kirim true (Active-LOW OFF)
+        const firebaseValue =
+            toHardwareCommand(heaterSwitch.checked);
 
 
         const relayRef =
@@ -1916,23 +2032,22 @@ heaterSwitch?.addEventListener(
 
             await dbSet(
                 relayRef,
-                newValue
+                firebaseValue
             );
 
+            const stateStr =
+                heaterSwitch.checked
+                    ? "ON"
+                    : "OFF";
 
             addLog(
-                "Heater (Relay) diubah menjadi " +
-                (
-                    newValue
-                        ? "ON"
-                        : "OFF"
-                )
+                `Heater diubah menjadi ${stateStr}`
             );
 
 
             console.log(
-                "Heater (Relay) command:",
-                newValue
+                "Heater command (Active-LOW):",
+                firebaseValue
             );
 
         } catch (error) {
@@ -1970,8 +2085,10 @@ blowerSwitch?.addEventListener(
     "change",
     async () => {
 
-        const newValue =
-            blowerSwitch.checked;
+        // Logika Inverted: switch ON (checked) kirim false (Active-LOW ON)
+        // switch OFF (unchecked) kirim true (Active-LOW OFF)
+        const firebaseValue =
+            toHardwareCommand(blowerSwitch.checked);
 
 
         const blowerRef =
@@ -1989,23 +2106,22 @@ blowerSwitch?.addEventListener(
 
             await dbSet(
                 blowerRef,
-                newValue
+                firebaseValue
             );
 
+            const stateStr =
+                blowerSwitch.checked
+                    ? "ON"
+                    : "OFF";
 
             addLog(
-                "Blower diubah menjadi " +
-                (
-                    newValue
-                        ? "ON"
-                        : "OFF"
-                )
+                `Blower diubah menjadi ${stateStr}`
             );
 
 
             console.log(
-                "Blower command:",
-                newValue
+                "Blower command (Active-LOW):",
+                firebaseValue
             );
 
         } catch (error) {
