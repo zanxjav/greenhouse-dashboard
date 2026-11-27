@@ -223,6 +223,10 @@ let greenhouse = {
 
 let historyData = {};
 
+// Waktu terakhir user mengklik switch secara manual (mencegah snap-back/revert dari listener Firebase)
+let lastUserActionBlower = 0;
+let lastUserActionHeater = 0;
+
 // =========================================================
 // RESET PROTECTION
 // =========================================================
@@ -1592,7 +1596,7 @@ function updateDashboard() {
         // Blower toggle
         // -------------------------------------------------
 
-        if (blowerSwitch) {
+        if (blowerSwitch && (Date.now() - lastUserActionBlower >= 2500)) {
 
             blowerSwitch.checked =
                 greenhouse.blower;
@@ -1632,7 +1636,7 @@ function updateDashboard() {
         // Heater toggle
         // -------------------------------------------------
 
-        if (heaterSwitch) {
+        if (heaterSwitch && (Date.now() - lastUserActionHeater >= 2500)) {
 
             heaterSwitch.checked =
                 greenhouse.heater;
@@ -1886,19 +1890,19 @@ function startDatabaseListener() {
                         : data.heater;
                 const fbHeater = Boolean(rawRelay);
 
-                // Jika user sudah berinteraksi dengan switch di web, prioritaskan switch di web
-                if (blowerSwitch && !blowerSwitch.disabled) {
-                    greenhouse.blower = blowerSwitch.checked;
-                } else {
+                // Sinkronkan status hanya jika user tidak baru saja mengubah switch secara manual
+                if (Date.now() - lastUserActionBlower >= 2500) {
                     greenhouse.blower = fbBlower;
                     if (blowerSwitch) blowerSwitch.checked = fbBlower;
+                } else if (blowerSwitch) {
+                    greenhouse.blower = blowerSwitch.checked;
                 }
 
-                if (heaterSwitch && !heaterSwitch.disabled) {
-                    greenhouse.heater = heaterSwitch.checked;
-                } else {
+                if (Date.now() - lastUserActionHeater >= 2500) {
                     greenhouse.heater = fbHeater;
                     if (heaterSwitch) heaterSwitch.checked = fbHeater;
+                } else if (heaterSwitch) {
+                    greenhouse.heater = heaterSwitch.checked;
                 }
 
                 updateDashboard();
@@ -1976,16 +1980,16 @@ function startDatabaseListener() {
                     if (controlData.relay !== undefined || controlData.heater !== undefined) {
                         const rawRelay = controlData.relay !== undefined ? controlData.relay : controlData.heater;
                         const isRelayOn = Boolean(rawRelay);
-                        if (heaterSwitch && !heaterSwitch.disabled) {
-                            heaterSwitch.checked = isRelayOn;
+                        if (Date.now() - lastUserActionHeater >= 2500) {
+                            if (heaterSwitch) heaterSwitch.checked = isRelayOn;
                             greenhouse.heater = isRelayOn;
                         }
                     }
 
                     if (controlData.blower !== undefined) {
                         const isBlowerOn = Boolean(controlData.blower);
-                        if (blowerSwitch && !blowerSwitch.disabled) {
-                            blowerSwitch.checked = isBlowerOn;
+                        if (Date.now() - lastUserActionBlower >= 2500) {
+                            if (blowerSwitch) blowerSwitch.checked = isBlowerOn;
                             greenhouse.blower = isBlowerOn;
                         }
                     }
@@ -2063,73 +2067,48 @@ function stopDatabaseListener() {
 // 18. HEATER CONTROL (CONTROLS greenhouse/control/relay)
 // =========================================================
 
+function handleHeaterToggle(isChecked) {
+    lastUserActionHeater = Date.now();
+    greenhouse.heater = isChecked;
+
+    if (heaterStatus) {
+        heaterStatus.textContent = isChecked ? "ON" : "OFF";
+    }
+    if (heaterIcon) {
+        heaterIcon.style.color = isChecked ? "#f97316" : "#94a3b8";
+    }
+
+    const stateStr = isChecked ? "ON" : "OFF";
+    addLog(`Heater diubah menjadi ${stateStr}`);
+    console.log("Heater command:", isChecked);
+
+    recordRealtimeReadingToHistory();
+
+    const relayRef =
+        ref(
+            database,
+            "greenhouse/control/relay"
+        );
+
+    const currentRelayRef =
+        ref(
+            database,
+            "greenhouse/current/relay"
+        );
+
+    Promise.all([
+        dbSet(relayRef, isChecked),
+        dbSet(currentRelayRef, isChecked)
+    ]).catch((error) => {
+        console.error("Heater write error:", error);
+        addLog("Gagal menyimpan status heater ke Firebase");
+    });
+}
+
 heaterSwitch?.addEventListener(
     "change",
-    async () => {
-
-        const isChecked = heaterSwitch.checked; // true = ON, false = OFF
-        greenhouse.heater = isChecked;
-        updateDashboard();
-
-        const relayRef =
-            ref(
-                database,
-                "greenhouse/control/relay"
-            );
-
-        const currentRelayRef =
-            ref(
-                database,
-                "greenhouse/current/relay"
-            );
-
-        heaterSwitch.disabled =
-            true;
-
-        try {
-
-            await Promise.all([
-                dbSet(relayRef, isChecked),
-                dbSet(currentRelayRef, isChecked)
-            ]);
-
-            const stateStr =
-                isChecked
-                    ? "ON"
-                    : "OFF";
-
-            addLog(
-                `Heater diubah menjadi ${stateStr}`
-            );
-
-            console.log(
-                "Heater command:",
-                isChecked
-            );
-
-            recordRealtimeReadingToHistory();
-
-        } catch (error) {
-
-            console.error(
-                "Heater write error:",
-                error
-            );
-
-            addLog(
-                "Gagal mengubah status heater"
-            );
-
-            heaterSwitch.checked =
-                greenhouse.heater;
-
-        } finally {
-
-            heaterSwitch.disabled =
-                false;
-
-        }
-
+    () => {
+        handleHeaterToggle(heaterSwitch.checked);
     }
 );
 
@@ -2138,73 +2117,48 @@ heaterSwitch?.addEventListener(
 // 18b. BLOWER CONTROL (NEW BUTTON BELOW OLD)
 // =========================================================
 
+function handleBlowerToggle(isChecked) {
+    lastUserActionBlower = Date.now();
+    greenhouse.blower = isChecked;
+
+    if (blowerStatus) {
+        blowerStatus.textContent = isChecked ? "ON" : "OFF";
+    }
+    if (fanIcon) {
+        fanIcon.style.color = isChecked ? "#22c55e" : "#94a3b8";
+    }
+
+    const stateStr = isChecked ? "ON" : "OFF";
+    addLog(`Blower diubah menjadi ${stateStr}`);
+    console.log("Blower command:", isChecked);
+
+    recordRealtimeReadingToHistory();
+
+    const blowerRef =
+        ref(
+            database,
+            "greenhouse/control/blower"
+        );
+
+    const currentBlowerRef =
+        ref(
+            database,
+            "greenhouse/current/blower"
+        );
+
+    Promise.all([
+        dbSet(blowerRef, isChecked),
+        dbSet(currentBlowerRef, isChecked)
+    ]).catch((error) => {
+        console.error("Blower write error:", error);
+        addLog("Gagal menyimpan status blower ke Firebase");
+    });
+}
+
 blowerSwitch?.addEventListener(
     "change",
-    async () => {
-
-        const isChecked = blowerSwitch.checked; // true = ON, false = OFF
-        greenhouse.blower = isChecked;
-        updateDashboard();
-
-        const blowerRef =
-            ref(
-                database,
-                "greenhouse/control/blower"
-            );
-
-        const currentBlowerRef =
-            ref(
-                database,
-                "greenhouse/current/blower"
-            );
-
-        blowerSwitch.disabled =
-            true;
-
-        try {
-
-            await Promise.all([
-                dbSet(blowerRef, isChecked),
-                dbSet(currentBlowerRef, isChecked)
-            ]);
-
-            const stateStr =
-                isChecked
-                    ? "ON"
-                    : "OFF";
-
-            addLog(
-                `Blower diubah menjadi ${stateStr}`
-            );
-
-            console.log(
-                "Blower command:",
-                isChecked
-            );
-
-            recordRealtimeReadingToHistory();
-
-        } catch (error) {
-
-            console.error(
-                "Blower write error:",
-                error
-            );
-
-            addLog(
-                "Gagal mengubah status blower"
-            );
-
-            blowerSwitch.checked =
-                greenhouse.blower;
-
-        } finally {
-
-            blowerSwitch.disabled =
-                false;
-
-        }
-
+    () => {
+        handleBlowerToggle(blowerSwitch.checked);
     }
 );
 
